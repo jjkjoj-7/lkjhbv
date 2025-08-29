@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>طلبات المطبخ</title>
+<style>
+  body{
+    font-family: Arial, sans-serif;
+    background:#f2f2f2;
+    padding:20px;
+    direction:rtl;
+    text-align:center;
+  }
+  h2{margin:0 0 14px}
+  #orders{
+    display:flex;
+    flex-direction:column;
+    gap:15px;
+    align-items:center;
+    margin-top:10px;
+  }
+  .item{
+    width:80%;
+    border:1px solid #ccc;
+    background:#e8f0fe;
+    border-radius:10px;
+    padding:12px;
+    box-shadow:0 2px 6px rgba(0,0,0,0.1);
+    cursor:grab;
+    transition: transform .5s ease, opacity .5s ease, max-height .5s ease, margin .5s ease, padding .5s ease, border-width .5s ease;
+    max-height:420px;
+    overflow:hidden;
+  }
+  .item.swipe-right{opacity:0; transform:translateX(120vw)}
+  .item.swipe-left{opacity:0; transform:translateX(-120vw)}
+  .item.collapse{max-height:0; margin:0; padding:0; border-width:0}
+  .flash-red{ animation:flashRed 1s infinite }
+  @keyframes flashRed{
+    0%{ background:red; color:white }
+    50%{ background:#fff; color:black }
+    100%{ background:red; color:white }
+  }
+  .meta{
+    font-size:13px;
+    color:#333;
+    margin-top:8px;
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+  }
+  .elapsed-box{
+    background:#ffd54f;
+    padding:4px 10px;
+    border-radius:20px;
+    font-weight:bold;
+    color:#000;
+    box-shadow:0 2px 4px rgba(0,0,0,0.15);
+  }
+  #enableSound {
+    margin-bottom: 15px;
+    padding: 10px 20px;
+    font-size:16px;
+    cursor:pointer;
+    border-radius: 8px;
+    border: none;
+    background: #4CAF50;
+    color:white;
+  }
+</style>
+</head>
+<body>
+
+<h2>📋 طلبات المطبخ</h2>
+<button id="enableSound">تفعيل صوت الأوردر</button>
+<div id="orders"></div>
+
+<audio id="notificationSound" src="https://cdn.pixabay.com/audio/2023/03/07/audio_4f5193c04c.mp3"></audio>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getFirestore, collection, onSnapshot, doc, updateDoc, arrayRemove } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyC-CxVvanJhToBRrDU0t0t8RYsM1B-aDP8",
+    authDomain: "fish-market-9d53c.firebaseapp.com",
+    projectId: "fish-market-9d53c",
+    storageBucket: "fish-market-9d53c.appspot.com",
+    messagingSenderId: "483438888463",
+    appId: "1:483438888463:web:xxxxxxxxxxxxx"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+
+  const ordersDiv = document.getElementById("orders");
+  const sound = document.getElementById("notificationSound");
+  const colRef = collection(db,"orders");
+
+  // تفعيل الصوت بعد نقرة المستخدم
+  document.getElementById("enableSound").addEventListener("click", ()=>{
+    sound.play().catch(()=>{});
+    alert("تم تفعيل صوت الأوردر! الآن كل أوردر جديد سيصدر الصوت.");
+  });
+
+  const keyOf = (orderId, item) => {
+    const base = item.id ?? (item.name||"") + "|" + (item.option||"") + "|" + (item.price??"") + "|" + (item.comment||"");
+    return `${orderId}__${base}`;
+  };
+
+  const localTimes = new Map();
+  function getOrderTime(key, item){
+    if(item?.timestamp?.seconds){
+      return new Date(item.timestamp.seconds * 1000);
+    }
+    if(localTimes.has(key)) return localTimes.get(key);
+    const now = new Date();
+    localTimes.set(key, now);
+    return now;
+  }
+
+  const diffMinutes = (fromDate) => Math.max(0, Math.floor((Date.now() - fromDate.getTime())/60000));
+
+  function colorByMinutes(itemDiv, minutes){
+    itemDiv.classList.remove("flash-red");
+    if(minutes <= 5){
+      itemDiv.style.background = "lightblue";
+    } else if(minutes <= 10){
+      itemDiv.style.background = "lightgreen";
+    } else if(minutes <= 18){
+      itemDiv.style.background = "orange";
+    } else if(minutes <= 35){
+      itemDiv.style.background = "red";
+    } else {
+      itemDiv.classList.add("flash-red");
+      try{ sound.play(); }catch(e){}
+    }
+  }
+
+  const fmtDate = (d)=> d.toLocaleString("en-GB", {
+    day:"2-digit", month:"2-digit", year:"numeric",
+    hour:"2-digit", minute:"2-digit", hour12:true
+  });
+
+  const registry = new Map();
+
+  function buildItemElement(key, orderId, itemObj){
+    const orderTime = getOrderTime(key, itemObj);
+    const minutes = diffMinutes(orderTime);
+
+    const div = document.createElement("div");
+    div.className = "item";
+    div.id = key;
+
+    div.innerHTML = `
+      <p><b>الاسم:</b> ${itemObj.name ?? "—"}</p>
+      <p><b>السعر:</b> ${itemObj.price ?? "—"}</p>
+      <p><b>الخيار:</b> ${itemObj.option ?? "—"}</p>
+      <p><b>ملاحظات:</b> ${itemObj.comment ?? "—"}</p>
+      <div class="meta">
+        <span>📅 ${fmtDate(orderTime)}</span>
+        <span class="elapsed-box">مر ${minutes} دقيقة</span>
+      </div>
+    `;
+
+    colorByMinutes(div, minutes);
+
+    let startX = 0;
+    let isTouch = false;
+
+    const onStart = (e)=>{
+      isTouch = !!e.touches;
+      startX = isTouch ? e.touches[0].clientX : e.clientX;
+    };
+    const onEnd = async (e)=>{
+      const endX = isTouch ? e.changedTouches[0].clientX : e.clientX;
+      const delta = endX - startX;
+      if(Math.abs(delta) > 100){
+        div.classList.add(delta>0 ? "swipe-right" : "swipe-left");
+        setTimeout(()=> div.classList.add("collapse"), 200);
+        setTimeout(async ()=>{
+          try{
+            await updateDoc(doc(db,"orders",orderId), { items: arrayRemove(itemObj) });
+          }catch(err){}
+          div.remove();
+          registry.delete(key);
+          localTimes.delete(key);
+        }, 600);
+      }
+    };
+
+    div.addEventListener("mousedown", onStart);
+    div.addEventListener("mouseup", onEnd);
+    div.addEventListener("touchstart", onStart, {passive:true});
+    div.addEventListener("touchend", onEnd);
+
+    return div;
+  }
+
+  function upsertItem(orderId, itemObj){
+    const key = keyOf(orderId, itemObj);
+    const exists = registry.get(key);
+
+    if(!exists){
+      const el = buildItemElement(key, orderId, itemObj);
+      ordersDiv.appendChild(el);
+      registry.set(key, { el, orderId, itemObj });
+    }else{
+      const { el } = exists;
+      const orderTime = getOrderTime(key, itemObj);
+      el.querySelector("p:nth-child(1)").innerHTML = `<b>الاسم:</b> ${itemObj.name ?? "—"}`;
+      el.querySelector("p:nth-child(2)").innerHTML = `<b>السعر:</b> ${itemObj.price ?? "—"}`;
+      el.querySelector("p:nth-child(3)").innerHTML = `<b>الخيار:</b> ${itemObj.option ?? "—"}`;
+      el.querySelector("p:nth-child(4)").innerHTML = `<b>ملاحظات:</b> ${itemObj.comment ?? "—"}`;
+      el.querySelector(".meta span:first-child").textContent = "📅 " + fmtDate(orderTime);
+      registry.set(key, { el, orderId, itemObj });
+    }
+  }
+
+  function tickAll(){
+    registry.forEach(({ el }, key)=>{
+      const orderTime = localTimes.get(key);
+      if(!orderTime) return;
+      const mins = diffMinutes(orderTime);
+      const elapsed = el.querySelector(".elapsed-box");
+      if(elapsed) elapsed.textContent = `مر ${mins} دقيقة`;
+      colorByMinutes(el, mins);
+    });
+  }
+  setInterval(tickAll, 60000);
+  document.addEventListener("visibilitychange", ()=> { if(!document.hidden) tickAll(); });
+
+  onSnapshot(colRef, (snapshot)=>{
+    if(!snapshot.empty) { try{ sound.play(); }catch(e){} }
+
+    const seenKeys = new Set();
+
+    snapshot.forEach(docSnap=>{
+      const data = docSnap.data();
+      const orderId = docSnap.id;
+
+      if(Array.isArray(data.items)){
+        data.items.forEach(itemObj=>{
+          const key = keyOf(orderId, itemObj);
+          getOrderTime(key, itemObj);
+          upsertItem(orderId, itemObj);
+          seenKeys.add(key);
+        });
+      }
+    });
+
+    Array.from(registry.keys()).forEach(key=>{
+      if(!seenKeys.has(key)){
+        const rec = registry.get(key);
+        if(rec?.el){
+          rec.el.classList.add("collapse");
+          setTimeout(()=> rec.el.remove(), 400);
+        }
+        registry.delete(key);
+        localTimes.delete(key);
+      }
+    });
+
+    tickAll();
+  });
+</script>
+
+</body>
+</html>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
